@@ -3979,3 +3979,473 @@ updateArticle = function () {
     ? ccSaveArticle(true)
     : __ccOrigUpdateArticle();
 };
+/* =========================================================
+   ترتيب المقالات: حقل "ترتيب المقال" + رقم تلقائي
+   + تعديل الرقم من القائمة + أسهم تعمل دائماً + إعادة ترقيم
+   الصق هذا الكود في آخر ملف admin.js (بعد آخر سطر)
+   الرقم الظاهر = موضع المقال في الموقع (1 = الأول)
+   ========================================================= */
+
+/* ---- أدوات مساعدة ---- */
+function ccSortedArticles() {
+  return D.articles.slice().sort(
+    (a, b) => (a.sort_order || 0) - (b.sort_order || 0)
+  );
+}
+
+async function ccUpdateOrders(pairs) {
+  for (let i = 0; i < pairs.length; i += 10) {
+    const chunk = pairs.slice(i, i + 10);
+    const results = await Promise.all(
+      chunk.map(p =>
+        db.from('articles')
+          .update({ sort_order: p.sort_order })
+          .eq('id', p.id)
+      )
+    );
+    const bad = results.find(r => r.error);
+    if (bad) {
+      throw bad.error;
+    }
+  }
+}
+
+/* يضع المقال في الموضع targetIdx (يبدأ من 0) ويعيد ترقيم الباقي بلا تكرار */
+async function ccPlaceArticle(id, targetIdx, knownOrder) {
+
+  const cur = a => (a.sort_order == null ? -999 : a.sort_order);
+
+  const list = ccSortedArticles().filter(
+    x => String(x.id) !== String(id)
+  );
+
+  const idx = Math.max(0, Math.min(targetIdx, list.length));
+
+  list.splice(idx, 0, { id: id, sort_order: knownOrder });
+
+  const pairs = [];
+
+  list.forEach((a, k) => {
+    if (cur(a) !== k) {
+      pairs.push({ id: a.id, sort_order: k });
+    }
+  });
+
+  await ccUpdateOrders(pairs);
+
+}
+
+/* ---- حقل الترتيب في النموذج + زر إعادة الترقيم ---- */
+const __ccOrigArticlesUI2 = articlesUI;
+
+articlesUI = function () {
+
+  let html = __ccOrigArticlesUI2();
+
+  const editing = D.editArticle || null;
+
+  const val = editing ? (Number(editing.sort_order) || 0) + 1 : '';
+
+  const field = `
+    <label>
+      ترتيب المقال (1 = الأول في الموقع)
+      <input
+        id="aorder"
+        type="number"
+        min="1"
+        step="1"
+        inputmode="numeric"
+        value="${val}"
+        data-initial="${val}"
+        placeholder="اتركه فارغاً ليظهر في الأعلى"
+      >
+    </label>
+  `;
+
+  const before = html;
+
+  html = html.replace(
+    /(<label class="check-field">\s*<input\s+id="avisible")/,
+    field + '$1'
+  );
+
+  if (html === before) {
+    html = html.replace(
+      '<div class="fmt-head">',
+      field + '<div class="fmt-head">'
+    );
+  }
+
+  html = html.replace(
+    /(<h2>\s*المقالات المنشورة\s*<\/h2>)/,
+    '$1<button type="button" class="btn" onclick="ccRenumberArticles()">' +
+    'إعادة ترقيم تلقائي (1، 2، 3 ...)</button>'
+  );
+
+  return html;
+
+};
+
+/* ---- خانة الرقم داخل القائمة بدل الشارة الثابتة ---- */
+function ccDecorateOrderBadges() {
+
+  if (!workspace) {
+    return;
+  }
+
+  workspace.querySelectorAll('.item').forEach(item => {
+
+    const editBtn = item.querySelector('button[onclick^="editArticle("]');
+
+    if (!editBtn) {
+      return;
+    }
+
+    const m = editBtn
+      .getAttribute('onclick')
+      .match(/editArticle\('([^']+)'\)/);
+
+    if (!m) {
+      return;
+    }
+
+    const id = m[1];
+
+    item.querySelectorAll('.badge').forEach(b => {
+
+      if (!/^\s*ترتيب\s*:/.test(b.textContent)) {
+        return;
+      }
+
+      const n = (b.textContent.match(/-?\d+/) || [''])[0];
+
+      b.innerHTML =
+        'ترتيب: <input type="number" min="1" step="1" ' +
+        'inputmode="numeric" ' +
+        'style="width:64px;font:inherit" value="' + n + '">';
+
+      const inp = b.querySelector('input');
+
+      inp.addEventListener('change', () => ccSetOrder(id, inp.value));
+
+    });
+
+  });
+
+}
+
+const __ccOrigShow2 = show;
+
+show = function (tab) {
+
+  __ccOrigShow2(tab);
+
+  if (tab === 'articles') {
+    ccDecorateOrderBadges();
+  }
+
+};
+
+async function ccSetOrder(id, value) {
+
+  const n = Math.round(Number(value));
+
+  if (!Number.isFinite(n) || n < 1) {
+    show('articles');
+    return;
+  }
+
+  try {
+
+    const a = D.articles.find(x => String(x.id) === String(id));
+
+    await ccPlaceArticle(id, n - 1, a ? a.sort_order : null);
+
+    await load();
+    show('articles');
+
+  } catch (error) {
+
+    console.error('SET ORDER ERROR:', error);
+
+    alert('تعذر تغيير الترتيب:\n\n' + msgError(error));
+
+  }
+
+}
+
+/* ---- إعادة ترقيم الكل: 1، 2، 3 ... مع الحفاظ على الترتيب الحالي ---- */
+async function ccRenumberArticles() {
+
+  if (!confirm('سيتم ترقيم كل المقالات 1، 2، 3 ... بحسب ترتيبها الحالي. متابعة؟')) {
+    return;
+  }
+
+  try {
+
+    const pairs = [];
+
+    ccSortedArticles().forEach((a, k) => {
+      if (a.sort_order !== k) {
+        pairs.push({ id: a.id, sort_order: k });
+      }
+    });
+
+    await ccUpdateOrders(pairs);
+
+    await load();
+    show('articles');
+
+    alert('تمت إعادة الترقيم.');
+
+  } catch (error) {
+
+    console.error('RENUMBER ERROR:', error);
+
+    alert('تعذر إعادة الترقيم:\n\n' + msgError(error));
+
+  }
+
+}
+
+/* ---- الأسهم ▲▼: تعمل حتى لو كانت كل الأرقام متساوية ---- */
+moveArticle = async function (id, dir) {
+
+  try {
+
+    const list = ccSortedArticles();
+
+    const i = list.findIndex(x => String(x.id) === String(id));
+    const j = i + dir;
+
+    if (i < 0 || j < 0 || j >= list.length) {
+      return;
+    }
+
+    const tmp = list[i];
+    list[i] = list[j];
+    list[j] = tmp;
+
+    const pairs = [];
+
+    list.forEach((a, k) => {
+      if (a.sort_order !== k) {
+        pairs.push({ id: a.id, sort_order: k });
+      }
+    });
+
+    await ccUpdateOrders(pairs);
+
+    await load();
+    show('articles');
+
+  } catch (error) {
+
+    console.error('MOVE ERROR:', error);
+
+    alert('تعذر تغيير الترتيب:\n\n' + msgError(error));
+
+  }
+
+};
+
+/* ---- حفظ المقال مع الترتيب ---- */
+ccSaveArticle = async function (isEdit) {
+
+  const btn = $('saveArticleBtn');
+  const editing = isEdit ? D.editArticle : null;
+
+  if (isEdit && !editing) {
+    return;
+  }
+
+  const btnLabel = btn ? btn.textContent : '';
+
+  try {
+
+    const title = $('atitle')?.value?.trim();
+    const author = $('aauthor')?.value?.trim();
+    const category = $('acat')?.value?.trim() || 'رؤى سينمائية';
+    const content = $('acontent')?.value?.trim();
+
+    if (!title) {
+      alert('أدخل عنوان المقال.');
+      return;
+    }
+
+    if (!content) {
+      alert('أدخل نص المقال.');
+      return;
+    }
+
+    /* الترتيب المطلوب */
+    const orderEl = $('aorder');
+    const orderRaw = orderEl ? orderEl.value.trim() : '';
+    const orderNum = Number(orderRaw);
+
+    const wantPos =
+      orderRaw !== '' && Number.isFinite(orderNum) && orderNum >= 1
+        ? Math.round(orderNum)
+        : null;
+
+    const orderChanged =
+      wantPos !== null &&
+      (!editing || orderRaw !== (orderEl.dataset.initial || ''));
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'جارٍ رفع الصور وحفظ المقال...';
+    }
+
+    const slugInput = $('aslug')?.value?.trim() || '';
+
+    const slug =
+      slugifyTitle(slugInput || title) ||
+      `article-${Date.now()}`;
+
+    if (editing && slug !== editing.slug) {
+
+      const { data: dup } = await db
+        .from('articles')
+        .select('id')
+        .eq('slug', slug)
+        .neq('id', editing.id)
+        .maybeSingle();
+
+      if (dup) {
+        throw new Error('هذا الرابط الثابت مستخدم في مقال آخر.');
+      }
+
+    }
+
+    /* رفع الصور واحدة بعد الأخرى */
+    const images = [];
+
+    for (const it of CC_IMGS) {
+
+      let url = it.url || '';
+
+      if (it.file) {
+        url = await upload('covers', it.file);
+      }
+
+      if (url) {
+        images.push({
+          url: url,
+          caption: String(it.caption || '').trim()
+        });
+      }
+
+    }
+
+    const authorImage = await upload(
+      'covers',
+      $('authorImage')?.files?.[0] || null
+    );
+
+    const row = {
+      title,
+      slug,
+      author,
+      category,
+      content,
+      visible: $('avisible')?.checked === true,
+      font_family: $('afont')?.value || null,
+      images: images,
+      image_1: images[0] ? images[0].url : null,
+      image_2: images[1] ? images[1].url : null,
+      image_3: images[2] ? images[2].url : null
+    };
+
+    let orderWarning = '';
+
+    if (editing) {
+
+      if (authorImage) {
+        row.author_image = authorImage;
+      }
+
+      const { error } = await db
+        .from('articles')
+        .update(row)
+        .eq('id', editing.id);
+
+      if (error) {
+        throw error;
+      }
+
+      if (orderChanged) {
+        try {
+          await ccPlaceArticle(
+            editing.id,
+            wantPos - 1,
+            editing.sort_order
+          );
+        } catch (e) {
+          orderWarning =
+            '\n\nتنبيه: حُفظ المقال لكن تعذر ضبط الترتيب: ' +
+            msgError(e);
+        }
+      }
+
+      D.editArticle = null;
+
+    } else {
+
+      const sorted = ccSortedArticles();
+
+      const idx =
+        wantPos !== null
+          ? Math.min(wantPos - 1, sorted.length)
+          : 0;
+
+      const { data: created, error } = await db
+        .from('articles')
+        .insert({
+          ...row,
+          author_image: authorImage,
+          sort_order: idx
+        })
+        .select('id')
+        .single();
+
+      if (error) {
+        throw error;
+      }
+
+      try {
+        await ccPlaceArticle(created.id, idx, idx);
+      } catch (e) {
+        orderWarning =
+          '\n\nتنبيه: حُفظ المقال لكن تعذر ضبط الترتيب: ' +
+          msgError(e);
+      }
+
+    }
+
+    alert('تم حفظ المقال بنجاح.' + orderWarning);
+
+    await load();
+    show('articles');
+
+  } catch (error) {
+
+    console.error('ARTICLE SAVE ERROR:', error);
+
+    alert(
+      'تعذر حفظ المقال:\n\n' +
+      msgError(error)
+    );
+
+  } finally {
+
+    const b = $('saveArticleBtn');
+
+    if (b && b === btn) {
+      b.disabled = false;
+      b.textContent = btnLabel;
+    }
+
+  }
+
+};
