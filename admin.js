@@ -4449,3 +4449,35 @@ ccSaveArticle = async function (isEdit) {
   }
 
 };
+/* =========================================================
+   تشغيل build-og تلقائيًا بعد حفظ أي مقال
+   الصق هذا الكود في آخر ملف admin.js (بعد كود الترتيب)
+   ========================================================= */
+
+async function ccTriggerOgBuild() {
+  try {
+    const token = localStorage.getItem(CC_GH_KEY);
+    if (!token) return;
+    await fetch(
+      'https://api.github.com/repos/' + CC_GH_REPO +
+      '/actions/workflows/build-og.yml/dispatches',
+      {
+        method: 'POST',
+        headers: {
+          'Authorization': 'Bearer ' + token,
+          'Accept': 'application/vnd.github+json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ ref: CC_GH_BRANCH })
+      }
+    );
+  } catch (e) {}
+}
+
+const __ccOrigSave3 = ccSaveArticle;
+
+ccSaveArticle = async function (isEdit) {
+  const result = await __ccOrigSave3(isEdit);
+  ccTriggerOgBuild();
+  return result;
+};
