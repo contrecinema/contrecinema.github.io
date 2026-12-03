@@ -511,3 +511,11 @@ html[data-view]:not([data-view="home"]) #issues,
 html[data-view]:not([data-view="home"]) [data-home-only]{
   display:none !important;
 }
+/* توسيط أزرار الواجهة */
+.hero-actions {
+  display: flex !important;
+  flex-wrap: wrap;
+  justify-content: center !important;
+  align-items: center;
+  gap: 12px;
+}
