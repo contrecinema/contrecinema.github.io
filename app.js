@@ -822,6 +822,7 @@ const STATIC_UI_TRANSLATIONS = {
     'الأقسام': 'Rubriques',
     'المقالات': 'Articles',
     'آخر المقالات': 'Derniers articles',
+    'الأكثر قراءة': 'Les plus lus',
     'تصفح الأعداد': 'Parcourir les numéros',
     'الأعداد': 'Numéros',
     'هيئة التحرير': 'Comité de rédaction',
@@ -859,6 +860,7 @@ const STATIC_UI_TRANSLATIONS = {
     'الأقسام': 'Sections',
     'المقالات': 'Articles',
     'آخر المقالات': 'Latest Articles',
+    'الأكثر قراءة': 'Most Read',
     'تصفح الأعداد': 'Browse Issues',
     'الأعداد': 'Issues',
     'هيئة التحرير': 'Editorial Board',
@@ -2273,6 +2275,60 @@ applySiteSettings = function (settings) {
   __ccOrigApplySiteSettings(settings);
   ccApplyTypography(settings);
 };
+
+/* =========================================================
+   آخر المقالات / الأكثر قراءة
+========================================================= */
+function ccShowArticles(mode) {
+
+  const target = $('#articlesGrid');
+  const all = window.__CC_ARTICLES__ || [];
+
+  if (!target || !all.length) {
+    return;
+  }
+
+  const top = mode === 'top';
+
+  const list = top
+    ? all
+        .slice()
+        .sort((a, b) =>
+          (Number(b.views) || 0) - (Number(a.views) || 0)
+        )
+        .slice(0, 15)
+    : all;
+
+  const heading = document.querySelector('#articles .section-head h2');
+
+  if (heading) {
+    heading.textContent = top ? 'الأكثر قراءة' : 'آخر المقالات';
+  }
+
+  target.innerHTML = list.map(articleCard).join('');
+  bindArticleClicks(target);
+
+  const lang = getCurrentLang();
+
+  if (lang !== 'ar') {
+    applyLanguageToDom(lang);
+  }
+
+}
+
+document.addEventListener('click', e => {
+
+  const link = e.target.closest('a[href="#articles"]');
+
+  if (!link) {
+    return;
+  }
+
+  ccShowArticles(
+    link.dataset.articlesMode === 'top' ? 'top' : 'latest'
+  );
+
+});
 
 /* =========================================================
    START
